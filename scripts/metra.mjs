@@ -102,7 +102,7 @@ const STATIONS = [
   { name: 'Chicago Union Station', lines: ['BNSF', 'HC', 'MD-N', 'MD-W', 'NCS', 'SWS'], aliases: ['union station', 'cus', 'chicago union station', 'union', 'chicago union'] },
   { name: 'Ogilvie Transportation Center', lines: ['UP-N', 'UP-NW', 'UP-W'], aliases: ['ogilvie', 'otc', 'ogilvie transportation center', 'northwestern station', 'ogilvie transportation'] },
   { name: 'LaSalle Street Station', lines: ['RI'], aliases: ['lasalle', 'lasalle street', 'lasalle street station', 'la salle', 'lasalle station'] },
-  { name: 'Millennium Station', lines: ['ME'], aliases: ['millennium', 'millennium station', 'randolph st', 'randolph street', 'van buren st'] },
+  { name: 'Millennium Station', lines: ['ME'], aliases: ['millennium', 'millennium station', 'randolph street'] },
   // BNSF line
   { name: 'Naperville', lines: ['BNSF'], aliases: ['naperville'] },
   { name: 'Aurora', lines: ['BNSF'], aliases: ['aurora'] },
@@ -381,13 +381,14 @@ function loadCsv(filename) {
   if (content.charCodeAt(0) === 0xFEFF) content = content.slice(1);
   const lines = content.split(/\r?\n/).filter(l => l.trim());
   if (lines.length === 0) return [];
-  const headers = parseCsvLine(lines[0]);
+  // Metra GTFS CSVs have spaces after commas — trim all headers and values
+  const headers = parseCsvLine(lines[0]).map(h => h.trim());
   const rows = [];
   for (let i = 1; i < lines.length; i++) {
     const vals = parseCsvLine(lines[i]);
     const obj = {};
     for (let j = 0; j < headers.length; j++) {
-      obj[headers[j]] = vals[j] || '';
+      obj[headers[j]] = (vals[j] || '').trim();
     }
     rows.push(obj);
   }
@@ -538,12 +539,32 @@ function resolveStopIds(stationName, lineFilter) {
     return [q.toUpperCase()];
   }
 
-  // Name match
+  // Also check well-known stop_id mappings for embedded stations
+  const embeddedMatch = STATIONS.find(s => s.name.toLowerCase() === q || s.aliases.some(a => a === q));
+
+  // Name match — try multiple strategies
   const matched = [];
   for (const [sid, s] of Object.entries(stops)) {
     const nameNorm = (s.stop_name || '').toLowerCase();
-    if (nameNorm === q || nameNorm.includes(q)) {
+    // Exact or contains match (either direction)
+    if (nameNorm === q || nameNorm.includes(q) || q.includes(nameNorm)) {
       matched.push(sid);
+      continue;
+    }
+    // Try matching individual words from the query
+    const queryWords = q.split(/[\s/(),.]+/).filter(w => w.length > 2);
+    if (queryWords.length > 0 && queryWords.every(w => nameNorm.includes(w))) {
+      matched.push(sid);
+      continue;
+    }
+    // Try aliases from embedded station data
+    if (embeddedMatch) {
+      for (const alias of embeddedMatch.aliases) {
+        if (nameNorm.includes(alias) || alias.includes(nameNorm)) {
+          matched.push(sid);
+          break;
+        }
+      }
     }
   }
 
@@ -591,9 +612,10 @@ function trainNumberFromTripId(tripId) {
 }
 
 // Determine direction (inbound/outbound) from direction_id
+// Metra convention: 0 = outbound (away from downtown), 1 = inbound (toward downtown)
 function directionLabel(directionId) {
-  if (directionId === 0 || directionId === '0') return 'Inbound';
-  if (directionId === 1 || directionId === '1') return 'Outbound';
+  if (directionId === 0 || directionId === '0') return 'Outbound';
+  if (directionId === 1 || directionId === '1') return 'Inbound';
   return '';
 }
 
@@ -1082,8 +1104,8 @@ function cmdStops(opts) {
       return;
     }
 
-    // Use direction 0 (inbound) for stop sequence
-    const dir0 = routeTrips.filter(t => t.direction_id === '0');
+    // Metra: direction_id 1 = inbound (toward downtown)
+    const dir0 = routeTrips.filter(t => t.direction_id === '1');
     // Pick the trip with the most stops for completeness
     let bestTrip = null;
     let bestCount = 0;
@@ -1188,7 +1210,8 @@ function cmdRouteInfo(opts) {
     return;
   }
 
-  for (const dirId of ['0', '1']) {
+  // Metra: direction_id 1 = inbound, 0 = outbound
+  for (const dirId of ['1', '0']) {
     const dirTrips = routeTrips.filter(t => t.direction_id === dirId);
     if (!dirTrips.length) continue;
 
@@ -1205,7 +1228,7 @@ function cmdRouteInfo(opts) {
 
     if (!bestTrip || bestCount === 0) continue;
 
-    const dirLabel = dirId === '0' ? 'Inbound' : 'Outbound';
+    const dirLabel = dirId === '1' ? 'Inbound' : 'Outbound';
     const headsign = bestTrip.trip_headsign || dirLabel;
     console.log(`\n${dirLabel} Stops (${headsign}) — ${bestCount} stops:`);
 
@@ -1402,7 +1425,8 @@ function cmdSchedule(opts) {
         time: depTime,
       };
 
-      if (dir === '0') inbound.push(entry);
+      // Metra: direction_id 1 = inbound, 0 = outbound
+      if (dir === '1') inbound.push(entry);
       else outbound.push(entry);
     }
   }
